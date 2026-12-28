@@ -12,7 +12,8 @@
 
 #include "blocks_include.hpp"
 #include "motion_simulation.hpp"
-#include "radionica.hpp"
+#include "radionica_gledanje_koda.hpp"
+#include "chechboxes.hpp"
 //#include "json_export.hpp"
 
 using namespace std;
@@ -42,6 +43,9 @@ void run_interference(Robot& robot, int taskId){
         case 11: outside_interference_task_11(robot); break;
         case 12: outside_interference_task_12(robot); break;
         case 13: outside_interference_task_13(robot); break;
+        case 131: outside_interference_task_13a(robot); break;
+        case 132: outside_interference_task_13b(robot); break;
+        case 133: outside_interference_task_13c(robot); break;
         default: return;
     }
 }
@@ -51,15 +55,8 @@ void start_simulation(Robot& robot, vector<BlockSequence*> sequences, int taskId
     int debug_step = 0;
     //cerr << "Starting simulation..." << endl;
     while (true){
-        if (taskId != 13){
-            if (robot.time_since_start >= 30.0){
-                break;
-            }
-        }
-        else{
-            if (robot.time_since_start >= 100.0){
-                break;
-            }
+        if (robot.time_since_start >= 60.0){
+            break;
         }
         
         for(auto sequence : sequences){
@@ -118,7 +115,30 @@ TaskResult check_if_correct(Robot& robot, int taskId){
         case 13: return check_task_13(robot);
         case 14: return check_task_14(robot);
         case 15: return check_task_15(robot);
+        case 131: return check_task_13a(robot);
+        case 132: return check_task_13b(robot);
+        case 133: return check_task_13c(robot);
         default: return TaskResult(0, {false});
+    }
+}
+
+TaskResult check_code_directly(json blocks, int taskId){
+    switch (taskId){
+        case 1: return check_task_1_code(blocks);
+        case 4: return check_task_4_code(blocks);
+        case 11: return check_task_11_code(blocks);
+        default: return TaskResult(0, {});
+    }
+}
+
+TaskResult check_and_change_code_directly(json& blocks, int taskId){
+    switch (taskId){
+        case 2: return TaskResult(0, {check_and_change_event_pressed(blocks)});
+        case 3: return TaskResult(0, {check_and_change_event_pressed(blocks)});
+        case 6: return TaskResult(0, {check_and_change_event_pressed(blocks)});
+        case 7: return TaskResult(0, {check_and_change_event_pressed(blocks)});
+        case 12: return TaskResult(0, {check_and_change_event_color(blocks, "blue")});
+        default: return TaskResult(0, {});
     }
 }
 
@@ -135,10 +155,37 @@ void print_sequences(vector<BlockSequence*> sequences, Robot& robot) {
     }
 }
 
+vector<BlockSequence*> build_sequences(const json& blocks) {
+    vector<BlockSequence*> sequences;
+    for (auto it = blocks.begin(); it != blocks.end(); ++it) {
+        if (it.value()["topLevel"]) {
+            string opcode = it.value()["opcode"].get<string>();
+            if (opcode.find("event") != string::npos ||
+                opcode.find("Event") != string::npos ||
+                opcode.find("when") != string::npos ||
+                opcode.find("When") != string::npos) {
+                BlockSequence* block_sequence = processBlock(blocks, it.key());
+                if (block_sequence != nullptr) {
+                    sequences.push_back(block_sequence);
+                } else {
+                    cerr << "[WARNING] Preskacem sekvencu: " << it.key() << endl;
+                }
+            }
+        }
+    }
+    return sequences;
+}
+
+void free_sequences(vector<BlockSequence*>& sequences) {
+    for (auto* seq : sequences) {
+        delete seq;
+    }
+    sequences.clear();
+}
 
 
 int main(int argc, char* argv[]) {
-    //cout << "Starting simulation..." << endl;
+    cout << "Starting simulation..." << endl;
     //string json_file_path = "C:/Users/amrad/Downloads/radionica/Radionica File(1)/Radionica File/snapshot_data/project.json";
     //string json_file_path = "C:/Users/amrad/OneDrive/Documents/LEGO Education SPIKE/project.json";
     
@@ -166,58 +213,90 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    auto blocks = j["targets"][1]["blocks"];
-    vector<BlockSequence*> sequences;
-    for(auto it = blocks.begin(); it != blocks.end(); ++it){
-        //cerr << "Processing block: " << it.key() << endl;
-        if (it.value()["topLevel"]) {
-            //cerr << "Found top-level block: " << it.key() << endl;
-            string opcode = it.value()["opcode"].get<string>();
-            //cerr << "Found top-level block: " << it.key() << endl;
-            // Procesiraj samo ako je event blok (početak programa)
-            if (opcode.find("event") != string::npos || 
-                opcode.find("Event") != string::npos ||
-                opcode.find("when") != string::npos ||
-                opcode.find("When") != string::npos) {
-                    //cerr << "Processing top-level event block: " << it.key() << " with opcode: " << opcode << endl;
-                
-                BlockSequence* block_sequence = processBlock(blocks, it.key());
-                
-                if (block_sequence != nullptr) {
-                    sequences.push_back(block_sequence);
-                } else {
-                    cerr << "[WARNING] Preskacem sekvencu: "
-                        << it.key() << endl;
-                }
-            }
-            // Ignoriraj sve ostale top-level blokove (nepovezani blokovi)
-        }
-    }//cerr << "Starting simulation..." << endl;
+    json& blocks = j["targets"][1]["blocks"];
+    TaskResult code_check_result = check_code_directly(blocks, taskId);
 
-    Robot robot("robot", 0, 0, sequences);
-    robot.addMotorState("A", 75);
-    robot.addMotorState("B", 75);
-    robot.addForceSensor("C", 0);
-    robot.addColorSensor("D", -1);
+    TaskResult code_change_result = check_and_change_code_directly(blocks, taskId);
+
+
+    vector<BlockSequence*> sequences = build_sequences(blocks);
     
-    try {
-        start_simulation(robot, sequences, taskId);
-    } catch (const ExitProgramException& e) {
-        cerr << "Program exited via ControlStop" << endl;
-    }
-    for (auto& sequence : sequences) {
-        delete sequence;
-    }
-    TaskResult result = check_if_correct(robot, taskId);
 
+    TaskResult result = TaskResult(0, {false});
+
+    if (taskId != 13){
+        Robot robot("robot", 0, 0, sequences);
+        robot.addMotorState("A", 75);
+        robot.addMotorState("B", 75);
+        robot.addForceSensor("C", 0);
+        robot.addColorSensor("D", -1);
+        
+        try {
+            start_simulation(robot, sequences, taskId);
+        } catch (const ExitProgramException& e) {
+            cerr << "Program exited via ControlStop" << endl;
+        }
+        for (auto& sequence : sequences) {
+            delete sequence;
+        }
+        
+        result = check_if_correct(robot, taskId);
+    }
+
+    else{
+        Robot robot1("robot", 0, 0, sequences);
+        robot1.addMotorState("A", 75);
+        robot1.addMotorState("B", 75);
+        robot1.addForceSensor("C", 0);
+        robot1.addColorSensor("D", -1);
+
+        vector<BlockSequence*> sequences2 = build_sequences(blocks);
+
+        Robot robot2("robot", 0, 0, sequences2);
+        robot2.addMotorState("A", 75);
+        robot2.addMotorState("B", 75);
+        robot2.addForceSensor("C", 0);
+        robot2.addColorSensor("D", -1);
+
+        vector<BlockSequence*> sequences3 = build_sequences(blocks);
+
+        Robot robot3("robot", 0, 0, sequences3);
+        robot3.addMotorState("A", 75);
+        robot3.addMotorState("B", 75);
+        robot3.addForceSensor("C", 0);
+        robot3.addColorSensor("D", -1);
+
+        try {
+            start_simulation(robot1, sequences, 131);
+            start_simulation(robot2, sequences2, 132);
+            start_simulation(robot3, sequences3, 133);
+        } catch (const ExitProgramException& e) {
+            cerr << "Program exited via ControlStop" << endl;
+        }
+        result = check_if_correct(robot1, 131);
+        TaskResult result2 = check_if_correct(robot2, 132);
+        TaskResult result3 = check_if_correct(robot3, 133);
+        for(bool b : result2.criteria_met) result.criteria_met.push_back(b);
+        for(bool b : result3.criteria_met) result.criteria_met.push_back(b);
+    }
+
+    if (code_check_result.criteria_met.size() > 0) {
+        for (bool b : code_check_result.criteria_met) result.criteria_met.push_back(b);
+    }
+    if (code_change_result.criteria_met.size() > 0) {
+        for (bool b : code_change_result.criteria_met) result.criteria_met.push_back(b);
+    }
     // Exportaj u JSON
     vector<Obstacle> obstacles;  // Za sada prazno — kasnije učitaj iz task.json
     vector<Wall> walls;           // Za sada prazno — kasnije učitaj iz task.json
     //export_simulation_to_json(robot.robot_states, obstacles, walls, "simulation_result.json");
 
-    cout << result.score << endl;
-    for (bool met : result.criteria_met) {
-        cout << (met ? "true" : "false") << endl;
+    
+
+    //cout << result.score << endl;
+    vector<string> checboxes = getCheckboxes(taskId);
+    for (size_t i = 0; i < checboxes.size(); i++) {
+        cout << checboxes[i] << ": " << (result.criteria_met[i] ? "true" : "false") << endl;
     }
 
     return 0;

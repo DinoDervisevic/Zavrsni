@@ -25,6 +25,11 @@ public:
         }
         else return false;
     }
+
+    string getPortName(Robot& robot) {
+        if(port->executeString(robot).length() < 1) return "";
+        return string(1, toupper(port->executeString(robot)[0]));
+    }
 };
 
 #endif

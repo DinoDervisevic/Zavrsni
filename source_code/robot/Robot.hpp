@@ -190,6 +190,7 @@ struct Robot {
     void print_sound() {
         cout << "Sound: " << sound_playing << endl;
     }
+
 };
 
 #endif // ROBOT_H

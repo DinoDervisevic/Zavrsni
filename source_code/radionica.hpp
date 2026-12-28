@@ -5,9 +5,11 @@
 #include <map>
 #include <math.h>
 #include <vector>
+#include <algorithm>
 
 #include "robot/Robot.hpp"
 #include "utils/color_names.hpp"
+#include "json_export.hpp"
 
 using namespace std;
 
@@ -25,6 +27,9 @@ using namespace std;
 
 #define KOSARICA_OTVARANJE 40
 #define KOSARICA_MAX 50
+#define OPENED_A_BIT 7
+#define CLOSED 3
+#define MIN_TIME_STOPPED 0.5
 
 #define DEFAULT_SPEED 75
 
@@ -68,95 +73,74 @@ TaskResult check_task_1(Robot& robot){
 
     }
     //cout << "[DEBUG] Robot final x position: " << -robot.robot_states.back().x << endl;
-    return TaskResult(0, {moved_a_bit, reached_target});
+    // ovdje returnamo samo binarno je li sve tocno napravio
+    return TaskResult(0, {reached_target});
 }
 
 //Robot mora prijeci 1 okretanje unatrag
 TaskResult check_task_2(Robot& robot){
-    bool reached_target = false;
+    bool correct_distance = false;
     bool moved_a_bit = false;
+    bool correct_direction = false;
     for(int i = 0; i < robot.robot_states.size(); i++){
         if(check_if_moved_a_bit(robot, "A", i)) {
             moved_a_bit = true;
+            if (robot.robot_states[i].x > 0) {
+                correct_direction = true;
+            }
         }
-        if(-robot.robot_states[i].x <= -OKRETAJ*MARGIN_OF_ERROR_LOWER && -robot.robot_states[i].x >= -OKRETAJ*MARGIN_OF_ERROR_UPPER){
-            reached_target = true;
+        if(abs(robot.robot_states[i].x) >= OKRETAJ*MARGIN_OF_ERROR_LOWER && abs(robot.robot_states[i].x) <= OKRETAJ*MARGIN_OF_ERROR_UPPER){
+            correct_distance = true;
         }
-        else if(reached_target) return TaskResult(0, {moved_a_bit, false});
+        else if(correct_distance) return TaskResult(0, {moved_a_bit, false, correct_direction});
 
     }
-    return TaskResult(0, {moved_a_bit, reached_target});
+    return TaskResult(0, {moved_a_bit, correct_distance, correct_direction});
 }
 
 //Robot se mora kretati do roza spremnika i nazad nakon pritiska gumba
 TaskResult check_task_3(Robot& robot){
-    // cerr << "[DEBUG] Number of saved states: "
-    //  << robot.robot_states.size()
-    //  << endl;
-    // Pronađi prvi indeks nakon pritiska tipke
-    int start_idx = -1;
-    bool started_moving_only_after_button_press = false;
     bool moved_a_bit = false;
-    bool reached_pink_container = false;
-    bool returned_to_base = false;
-    bool stayed_in_base_after_return = false;
+    bool changed_direction = false;
+    bool correct_distance1 = false;
+    bool correct_distance2 = false;
+    bool correct_direction1 = false;
+    bool correct_direction2 = false;
+    double previous_x = 0.0;
+    int direction_change_idx = -1;
 
-    bool undo_reached_spremnik = false;
-
-    for (int i = 0; i < robot.robot_states.size(); ++i) {
+    for(int i = 0; i < robot.robot_states.size(); i++){
+        if (i > 0) {
+            previous_x = robot.robot_states[i - 1].x;
+        }
         if(check_if_moved_a_bit(robot, "A", i)) {
-            if (robot.robot_states[i].t >= 2.0) {
-                started_moving_only_after_button_press = true;
-            }
             moved_a_bit = true;
-            start_idx = i;
+            if (-robot.robot_states[i].x > 0) {
+                correct_direction1 = true;
+            }
+        }
+        if(abs(robot.robot_states[i].x) >= ROZA_SPREMNIK*MARGIN_OF_ERROR_LOWER && abs(robot.robot_states[i].x) <= ROZA_SPREMNIK*MARGIN_OF_ERROR_UPPER){
+            correct_distance1 = true;
+        }
+        else correct_distance1 = false;
+        if(abs(previous_x) > abs(robot.robot_states[i].x)){
+            changed_direction = true;
+            direction_change_idx = i;
             break;
         }
     }
-    if (start_idx == robot.robot_states.size() || start_idx == -1) {
-        return TaskResult(0, {moved_a_bit, started_moving_only_after_button_press, reached_pink_container, returned_to_base, stayed_in_base_after_return});
+
+    if (changed_direction) correct_direction2 = correct_direction1;
+
+    for (int i = direction_change_idx; i < robot.robot_states.size(); i++){
+        if(abs(robot.robot_states[i].x) <= MARGIN_OF_ERROR_LOWER){
+            correct_distance2 = true;
+        }
+        else correct_distance2 = false;
     }
 
-    // 1. Pronađi trenutak kad je robot stigao do roza spremnika
-    for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (x >= ROZA_SPREMNIK * MARGIN_OF_ERROR_LOWER && x <= ROZA_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            start_idx = i;
-            reached_pink_container = true;
-            break;
-        }
-        if (reached_pink_container && x > ROZA_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            reached_pink_container = false;
-            undo_reached_spremnik = true;
-            break;
-        }
-    }
-    if (start_idx == robot.robot_states.size() || start_idx == -1) {
-        return TaskResult(0, {moved_a_bit, started_moving_only_after_button_press, reached_pink_container, returned_to_base, stayed_in_base_after_return});
-    }
-
-    // 2. Pronađi trenutak kad se vratio u bazu (x ≈ 0)
-    for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (fabs(x) < EPSILON) {
-            start_idx = i;
-            returned_to_base = true;
-            break;
-        }
-    }
-    if (start_idx == robot.robot_states.size() || start_idx == -1) {
-        return TaskResult(0, {moved_a_bit, started_moving_only_after_button_press, reached_pink_container, returned_to_base, stayed_in_base_after_return});
-    }
-
-    // 3. Provjeri da je ostao u bazi
-    for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-        if (fabs(robot.robot_states[i].x) > EPSILON) {
-            return TaskResult(0, {moved_a_bit, started_moving_only_after_button_press, reached_pink_container, returned_to_base, stayed_in_base_after_return});
-        }
-    }
-
-    stayed_in_base_after_return = true;
-    return TaskResult(0, {moved_a_bit, started_moving_only_after_button_press, reached_pink_container, returned_to_base, stayed_in_base_after_return});
+    return TaskResult(0, {moved_a_bit, changed_direction, correct_distance1, correct_distance2, correct_direction1, correct_direction2});
+    
 }
 
 void outside_interference_task_3(Robot& robot){
@@ -171,95 +155,144 @@ void outside_interference_task_3(Robot& robot){
 // Robot treba otvoriti i zatvoriti kosaricu
 TaskResult check_task_4(Robot& robot){
     bool opened = false;
+    bool opened_a_bit = false;
     bool closed = false;
     for (const auto& state : robot.robot_states) {
         // Pretpostavljamo da je motor košarice na portu B
         double pos = state.motor_states.at("B");
+        //if (pos >= OPENED_A_BIT) cout << "[DEBUG] Motor position: " << pos << endl;
+        if (pos >= OPENED_A_BIT) {
+            opened_a_bit = true;
+        }
         if (!opened && pos >= KOSARICA_OTVARANJE) {
             opened = true;
         }
         // Nakon što je otvorena, traži zatvaranje
-        if (opened && fabs(pos) < EPSILON) {
+        if (!closed && opened_a_bit && fabs(pos) < CLOSED) {
             closed = true;
         }
     }
-    return TaskResult(0, {opened, closed});
+    return TaskResult(0, {opened && closed});
 }
 
 TaskResult check_task_5(Robot& robot){
     return TaskResult(0, {true, false});
 }
 
+TaskResult check_container_movement_flags(double container_position, Robot& robot){
+    bool moved_a_bit = false;
+    bool changed_direction = false;
+    bool correct_distance1 = false;
+    bool correct_distance2 = false;
+    bool correct_direction1 = false;
+    bool correct_direction2 = false;
+    double previous_x = 0.0;
+    int direction_change_idx = -1;
+
+    bool opened = false;
+    bool opened_a_bit = false;
+    bool waited = false;
+    bool closed = false;
+
+    bool correct_order = true;
+    bool stopped = false;
+
+    double time_waited = 0.0;
+
+    double pos = 0.0;
+    double previous_pos = 0.0;
+
+    for(int i = 0; i < robot.robot_states.size(); i++){
+        if (i > 0) {
+            previous_x = robot.robot_states[i - 1].x;
+        }
+        if(check_if_moved_a_bit(robot, "A", i)) {
+            moved_a_bit = true;
+            if (-robot.robot_states[i].x > 0) {
+                correct_direction1 = true;
+            }
+        }
+        double ax = fabs(robot.robot_states[i].x);
+        if(ax >= container_position*MARGIN_OF_ERROR_LOWER && ax <= container_position*MARGIN_OF_ERROR_UPPER){
+            correct_distance1 = true;
+        }
+        else correct_distance1 = false;
+        if(i > 0 && fabs(previous_x) > ax){
+            changed_direction = true;
+            direction_change_idx = i;
+            break;
+        }
+
+        if (i > 0 && fabs(previous_x - robot.robot_states[i].x) <= 1e-7 && moved_a_bit){
+            stopped = true;
+        }
+        else if (stopped && ax > container_position*MARGIN_OF_ERROR_UPPER){
+            correct_order = false;
+        }
+        previous_pos = pos;
+        pos = robot.robot_states[i].motor_states.at("B");
+        if (!opened && pos >= KOSARICA_OTVARANJE) {
+            opened = true;
+            if (!stopped) correct_order = false;
+        }
+        if (!opened_a_bit && pos >= OPENED_A_BIT) {
+            opened_a_bit = true;
+        }
+        if (i > 0 && fabs(pos - previous_pos) <= 1e-7 && opened_a_bit && !closed){
+            time_waited += robot.discrete_time_interval;
+            if (time_waited >= MIN_TIME_STOPPED){
+                waited = true;
+            }
+        }
+        // Nakon što je otvorena, traži zatvaranje
+        if (!closed && opened_a_bit && fabs(pos) < CLOSED) {
+            closed = true;
+            if (!stopped) correct_order = false;
+        }
+    }
+
+    if (changed_direction){ 
+        if (!closed) correct_order = false;
+        correct_direction2 = correct_direction1;
+    }
+    else direction_change_idx = robot.robot_states.size();
+
+    for (int i = direction_change_idx; i < robot.robot_states.size(); i++){
+        if (i > 0) {
+            previous_x = robot.robot_states[i - 1].x;
+        }
+        if(abs(robot.robot_states[i].x) <= MARGIN_OF_ERROR_LOWER){
+            correct_distance2 = true;
+        }
+        else correct_distance2 = false;
+        if (!opened_a_bit && robot.robot_states[i].motor_states.at("B") >= OPENED_A_BIT) {
+            opened_a_bit = true;
+        }
+
+        pos = robot.robot_states[i].motor_states.at("B");
+        if (!opened && pos >= KOSARICA_OTVARANJE) {
+            opened = true;
+            correct_order = false;
+        }
+
+        if (!closed && opened_a_bit && fabs(pos) < CLOSED) {
+            closed = true;
+            correct_order = false;
+        }
+    }
+
+    return TaskResult(0, {moved_a_bit, changed_direction, correct_distance1, correct_distance2, correct_direction1, correct_direction2, opened, closed, waited, correct_order});
+}
+
+
 // Robot je morao doci do plavog spremnika, otvoriti i zatvoriti kosaricu te se vratiti
 TaskResult check_task_6(Robot& robot){
-    bool reached_spremnik = false;
-    bool opened = false;
-    bool closed = false;
-    bool returned_to_base = false;
-    bool undo_reached_spremnik = false;
-
-    // 1. Pronađi dolazak do plavog spremnika
-    for (int i = 0; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (!reached_spremnik && x >= PLAVI_SPREMNIK * MARGIN_OF_ERROR_LOWER && x <= PLAVI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            reached_spremnik = true;
-        }
-        if (reached_spremnik && x > PLAVI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            undo_reached_spremnik = true;
-        }
-        // 2. Otvaranje košarice nakon dolaska
-        if (!opened && robot.robot_states[i].motor_states.at("B") >= KOSARICA_OTVARANJE) {
-            opened = true;
-        }
-        // 3. Zatvaranje košarice nakon otvaranja
-        if (opened && !closed && fabs(robot.robot_states[i].motor_states.at("B")) < EPSILON) {
-            closed = true;
-        }
-        // 4. Povratak u bazu nakon zatvaranja
-        if (reached_spremnik && fabs(x) < EPSILON) {
-            returned_to_base = true;
-        }
-    }
-    if (undo_reached_spremnik) {
-        reached_spremnik = false;
-    }
-    return TaskResult(0, {reached_spremnik, opened, closed, returned_to_base});
+    return check_container_movement_flags(PLAVI_SPREMNIK, robot);
 }
 
 // Isto kao prije samo mora doci do rozog spremnika
 TaskResult check_task_7(Robot& robot){
-    bool reached_spremnik = false;
-    bool opened = false;
-    bool closed = false;
-    bool returned_to_base = false;
-    bool undo_reached_spremnik = false;
-
-    // 1. Pronađi dolazak do plavog spremnika
-    for (int i = 0; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (!reached_spremnik && x >= ROZA_SPREMNIK * MARGIN_OF_ERROR_LOWER && x <= ROZA_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            reached_spremnik = true;
-        }
-        if (reached_spremnik && x > ROZA_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            undo_reached_spremnik = true;
-        }
-        // 2. Otvaranje košarice nakon dolaska
-        if (!opened && robot.robot_states[i].motor_states.at("B") >= KOSARICA_OTVARANJE) {
-            opened = true;
-        }
-        // 3. Zatvaranje košarice nakon otvaranja
-        if (opened && !closed && fabs(robot.robot_states[i].motor_states.at("B")) < EPSILON) {
-            closed = true;
-        }
-        // 4. Povratak u bazu nakon zatvaranja
-        if (reached_spremnik && fabs(x) < EPSILON) {
-            returned_to_base = true;
-        }
-    }
-    if (undo_reached_spremnik) {
-        reached_spremnik = false;
-    }
-    return TaskResult(0, {reached_spremnik, opened, closed, returned_to_base});
+    return check_container_movement_flags(ROZA_SPREMNIK, robot);
 }
 
 TaskResult check_task_8(Robot& robot){
@@ -274,59 +307,141 @@ TaskResult check_task_10(Robot& robot){
     return TaskResult(0, {true});
 }
 
-// Robot mora doci do zutog spremnika nakon sto vidi zuto, ostavit smece tamo i vratit se
-TaskResult check_task_11(Robot& robot){
+TaskResult check_color_container_task(double container_position, Robot& robot, double start_time = 0.0, double stop_time = -1){
     bool started_moving_only_after_color = false;
-    bool reached_spremnik = false;
-    bool opened = false;
-    bool closed = false;
-    bool returned_to_base = false;
-
-    bool undo_reached_spremnik = false;
+    bool waited_before_moving = false;
 
     // Pronađi prvi indeks nakon pritiska tipke
     int start_idx = -1;
-    for (int i = 0; i < robot.robot_states.size(); ++i) {
-        if(fabs(robot.robot_states[i].x) >= EPSILON){
-            if (robot.robot_states[i].t >= 2.0) {
+    int end_idx = robot.robot_states.size();
+    int starting_index = 0;
+    if (start_time > 0) starting_index = static_cast<int>(start_time / robot.discrete_time_interval);
+    if (stop_time > 0) end_idx = min(end_idx, static_cast<int>(stop_time / robot.discrete_time_interval));
+    for (int i = starting_index; i < end_idx; ++i) {
+        if(fabs(robot.robot_states[i].x) >= EPSILON || fabs(robot.robot_states[i].y) >= EPSILON
+           || fabs(robot.robot_states[i].motor_states.at("B")) >= EPSILON) {
+            if (robot.robot_states[i].t >= 2.0 + starting_index * robot.discrete_time_interval) {
                 started_moving_only_after_color = true;
             }
-            start_idx = i;
+            if (robot.robot_states[i].t >= 2.5 + starting_index * robot.discrete_time_interval) {
+                waited_before_moving = true;
+            }
             break;
         }
     }
-    if (start_idx == robot.robot_states.size() || start_idx == -1) {
-        started_moving_only_after_color = false;
-        return TaskResult(0, {started_moving_only_after_color, reached_spremnik, opened, closed, returned_to_base});
+    bool moved_a_bit = false;
+    bool changed_direction = false;
+    bool correct_distance1 = false;
+    bool correct_distance2 = false;
+    bool correct_direction1 = false;
+    bool correct_direction2 = false;
+    double previous_x = 0.0;
+    int direction_change_idx = -1;
+
+    bool opened = false;
+    bool opened_a_bit = false;
+    bool waited = false;
+    bool closed = false;
+
+    bool correct_order = true;
+    bool stopped = false;
+
+    double time_waited = 0.0;
+
+    double pos = 0.0;
+    double previous_pos = 0.0;
+
+    if (start_idx == -1) start_idx = starting_index;
+
+    for(int i = start_idx; i < end_idx; i++){
+        if (i > 0) {
+            previous_x = robot.robot_states[i - 1].x;
+        }
+        if(check_if_moved_a_bit(robot, "A", i)) {
+            moved_a_bit = true;
+            if (-robot.robot_states[i].x > 0) {
+                correct_direction1 = true;
+            }
+        }
+        double ax = fabs(robot.robot_states[i].x);
+        if(ax >= container_position*MARGIN_OF_ERROR_LOWER && ax <= container_position*MARGIN_OF_ERROR_UPPER){
+            correct_distance1 = true;
+        }
+        else correct_distance1 = false;
+        if(i > 0 && fabs(previous_x) > ax){
+            changed_direction = true;
+            direction_change_idx = i;
+            break;
+        }
+
+        if (i > 0 && fabs(previous_x - robot.robot_states[i].x) <= 1e-7 && moved_a_bit){
+            stopped = true;
+        }
+        else if (stopped && ax > container_position*MARGIN_OF_ERROR_UPPER){
+            correct_order = false;
+        }
+        previous_pos = pos;
+        pos = robot.robot_states[i].motor_states.at("B");
+        if (!opened && pos >= KOSARICA_OTVARANJE) {
+            opened = true;
+            if (!stopped) correct_order = false;
+        }
+        if (!opened_a_bit && pos >= OPENED_A_BIT) {
+            opened_a_bit = true;
+        }
+        if (i > 0 && fabs(pos - previous_pos) <= 1e-7 && opened_a_bit && !closed){
+            time_waited += robot.discrete_time_interval;
+            if (time_waited >= MIN_TIME_STOPPED){
+                waited = true;
+            }
+        }
+        else time_waited = 0.0;
+        // Nakon što je otvorena, traži zatvaranje
+        if (!closed && opened_a_bit && fabs(pos) < CLOSED) {
+            closed = true;
+            if (!stopped) correct_order = false;
+        }
     }
 
-    // 1. Pronađi dolazak do zutog spremnika
-    for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (!reached_spremnik && x >= ZUTI_SPREMNIK * MARGIN_OF_ERROR_LOWER && x <= ZUTI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            reached_spremnik = true;
+    if (changed_direction){ 
+        if (!closed) correct_order = false;
+        correct_direction2 = correct_direction1;
+    }
+    else direction_change_idx = robot.robot_states.size();
+
+    for (int i = direction_change_idx; i < end_idx; i++){
+        if (i > 0) {
+            previous_x = robot.robot_states[i - 1].x;
         }
-        if (reached_spremnik && x > ZUTI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            undo_reached_spremnik = true;
+        if(fabs(robot.robot_states[i].x) <= MARGIN_OF_ERROR_LOWER){
+            correct_distance2 = true;
         }
-        // 2. Otvaranje košarice nakon dolaska
-        if (!opened && robot.robot_states[i].motor_states.at("B") >= KOSARICA_OTVARANJE) {
+        else correct_distance2 = false;
+        if (!opened_a_bit && robot.robot_states[i].motor_states.at("B") >= OPENED_A_BIT) {
+            opened_a_bit = true;
+        }
+
+        pos = robot.robot_states[i].motor_states.at("B");
+        if (!opened && pos >= KOSARICA_OTVARANJE) {
             opened = true;
+            correct_order = false;
         }
-        // 3. Zatvaranje košarice nakon otvaranja
-        if (opened && !closed && fabs(robot.robot_states[i].motor_states.at("B")) < EPSILON) {
+
+        if (!closed && opened_a_bit && fabs(pos) < CLOSED) {
             closed = true;
-        }
-        // 4. Povratak u bazu nakon zatvaranja
-        if (reached_spremnik && fabs(x) < EPSILON) {
-            returned_to_base = true;
-            break;
+            correct_order = false;
         }
     }
-    if (undo_reached_spremnik) {
-        reached_spremnik = false;
-    }
-    return TaskResult(0, {started_moving_only_after_color, reached_spremnik, opened, closed, returned_to_base});
+
+    return TaskResult(0, {started_moving_only_after_color, waited_before_moving, moved_a_bit, changed_direction, correct_distance1, correct_distance2, correct_direction1, correct_direction2, opened, closed, waited, correct_order});
+}
+
+// Robot mora doci do zutog spremnika nakon sto vidi zuto, ostavit smece tamo i vratit se
+TaskResult check_task_11(Robot& robot){
+    TaskResult result = check_color_container_task(ZUTI_SPREMNIK, robot);
+    bool final = true;
+    for (bool b : result.criteria_met) final = final && b;
+    return TaskResult(0, {final});
 }
 
 void outside_interference_task_11(Robot& robot){
@@ -340,59 +455,9 @@ void outside_interference_task_11(Robot& robot){
 
 // Isto kao prije samo plavi spremnik i boja
 TaskResult check_task_12(Robot& robot){
-    bool started_moving_only_after_color = false;
-    bool reached_spremnik = false;
-    bool opened = false;
-    bool closed = false;
-    bool returned_to_base = false;
-
-    bool undo_reached_spremnik = false;
-
-    // Pronađi prvi indeks nakon pritiska tipke
-    int start_idx = -1;
-    for (int i = 0; i < robot.robot_states.size(); ++i) {
-        if(fabs(robot.robot_states[i].x) >= EPSILON){
-            if (robot.robot_states[i].t >= 2.0) {
-                started_moving_only_after_color = true;
-            }
-            start_idx = i;
-            break;
-        }
-    }
-    if (start_idx == robot.robot_states.size() || start_idx == -1) {
-        started_moving_only_after_color = false;
-        return TaskResult(0, {started_moving_only_after_color, reached_spremnik, opened, closed, returned_to_base});
-    }
-
-    // 1. Pronađi dolazak do plavog spremnika
-    for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-        double x = -robot.robot_states[i].x;
-        if (!reached_spremnik && x >= PLAVI_SPREMNIK * MARGIN_OF_ERROR_LOWER && x <= PLAVI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            reached_spremnik = true;
-        }
-
-        if (reached_spremnik && x > PLAVI_SPREMNIK * MARGIN_OF_ERROR_UPPER) {
-            undo_reached_spremnik = true;
-        }
-        // 2. Otvaranje košarice nakon dolaska
-        if (!opened && robot.robot_states[i].motor_states.at("B") >= KOSARICA_OTVARANJE) {
-            opened = true;
-        }
-        // 3. Zatvaranje košarice nakon otvaranja
-        if (opened && !closed && fabs(robot.robot_states[i].motor_states.at("B")) < EPSILON) {
-            closed = true;
-        }
-        // 4. Povratak u bazu nakon zatvaranja
-        if (reached_spremnik && fabs(x) < EPSILON) {
-            returned_to_base = true;
-            break;
-        }
-    }
-    if (undo_reached_spremnik) {
-        reached_spremnik = false;
-    }
-    return TaskResult(0, {started_moving_only_after_color, reached_spremnik, opened, closed, returned_to_base});
+    return check_color_container_task(PLAVI_SPREMNIK, robot);
 }
+
 
 void outside_interference_task_12(Robot& robot){
     if(robot.time_since_start >= 2.0){
@@ -405,69 +470,52 @@ void outside_interference_task_12(Robot& robot){
 
 // Robot mora kad vidi zutu, plavu ili crvenu boju doci do odgovarajuceg spremnika i ispustiti teret te se vratiti u bazu
 TaskResult check_task_13(Robot& robot){
-    double time = 0;
-    int starting_index = -1;
+    TaskResult result_pink = check_color_container_task(ROZA_SPREMNIK, robot, 0, 20.0);
+    TaskResult result_blue = check_color_container_task(PLAVI_SPREMNIK, robot, 20.0, 40.0);
+    TaskResult result_yellow = check_color_container_task(ZUTI_SPREMNIK, robot, 40.0, 60.0);
 
-    bool started_moving_only_after_color_every_time = true;
-    bool did_first_part = false;
-    bool did_second_part = false;
-    bool did_third_part = false;
-
-    int start_idx = 0;
-
-    vector<double> spremnici = {ROZA_SPREMNIK, PLAVI_SPREMNIK, ZUTI_SPREMNIK};
-    for (int k = 0; k < 3; ++k){
-        if (start_idx == robot.robot_states.size()) {
-            break;
-        }
-        bool reached_spremnik = false;
-        bool opened = false;
-        bool closed = false;
-
-        // Pronađi prvi indeks nakon sto senzor uhvati boju
-        for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-            start_idx = i + 1;
-            if(fabs(robot.robot_states[i].x) >= EPSILON){
-                if (robot.robot_states[i].t < time + 2.0) {
-                    started_moving_only_after_color_every_time = false;
-                }
-                break;
-            }
-        }
-
-        // 1. Pronađi dolazak do spremnika
-        for (int i = start_idx; i < robot.robot_states.size(); ++i) {
-            start_idx = i + 1;
-            double x = -robot.robot_states[i].x;
-            if (!reached_spremnik && x >= spremnici[k] * MARGIN_OF_ERROR_LOWER && x <= spremnici[k] * MARGIN_OF_ERROR_UPPER) {
-                reached_spremnik = true;
-            }
-            if (reached_spremnik && x > spremnici[k] * MARGIN_OF_ERROR_UPPER) {
-                reached_spremnik = false;
-                break;
-            }
-            // 2. Otvaranje košarice nakon dolaska
-            if (reached_spremnik && !opened && robot.robot_states[i].motor_states.at("B") >= KOSARICA_OTVARANJE) {
-                opened = true;
-            }
-            // 3. Zatvaranje košarice nakon otvaranja
-            if (opened && !closed && fabs(robot.robot_states[i].motor_states.at("B")) < EPSILON) {
-                closed = true;
-
-            }
-            // 4. Povratak u bazu nakon zatvaranja
-            if (closed && fabs(x) < EPSILON) {
-                if (k == 0) did_first_part = true;
-                if (k == 1) did_second_part = true;
-                if (k == 2) did_third_part = true;
-                time = robot.robot_states[i].t + robot.discrete_time_interval;
-                break;
-            }
-        }
-    }
-    
-    return TaskResult(0, {started_moving_only_after_color_every_time, did_first_part, did_second_part, did_third_part});
+    TaskResult final_result(0, {});
+    for (bool b : result_pink.criteria_met) final_result.criteria_met.push_back(b);
+    for (bool b : result_blue.criteria_met) final_result.criteria_met.push_back(b);
+    for (bool b : result_yellow.criteria_met) final_result.criteria_met.push_back(b);
+    return final_result;
 }
+
+TaskResult check_task_13a(Robot& robot){
+    return check_color_container_task(ROZA_SPREMNIK, robot);
+}
+TaskResult check_task_13b(Robot& robot){
+    return check_color_container_task(PLAVI_SPREMNIK, robot);
+}
+TaskResult check_task_13c(Robot& robot){
+    return check_color_container_task(ZUTI_SPREMNIK, robot);
+}
+
+void outside_interference_task_13a(Robot& robot){
+    if(robot.time_since_start >= 2.0){
+        robot.color_states["D"]->value = color_names.at("violet");
+    }
+    if(robot.time_since_start >= 2.1){
+        robot.color_states["D"]->value = color_names.at("none");
+    }
+}
+void outside_interference_task_13b(Robot& robot){
+    if(robot.time_since_start >= 2.0){
+        robot.color_states["D"]->value = color_names.at("blue");
+    }
+    if(robot.time_since_start >= 2.1){
+        robot.color_states["D"]->value = color_names.at("none");
+    }
+}
+void outside_interference_task_13c(Robot& robot){
+    if(robot.time_since_start >= 2.0){
+        robot.color_states["D"]->value = color_names.at("yellow");
+    }
+    if(robot.time_since_start >= 2.1){
+        robot.color_states["D"]->value = color_names.at("none");
+    }
+}
+
 
 void outside_interference_task_13(Robot& robot){
     if(robot.time_since_start >= 2.0){
