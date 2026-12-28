@@ -185,7 +185,7 @@ void free_sequences(vector<BlockSequence*>& sequences) {
 
 
 int main(int argc, char* argv[]) {
-    cout << "Starting simulation..." << endl;
+    //cout << "Starting simulation..." << endl;
     //string json_file_path = "C:/Users/amrad/Downloads/radionica/Radionica File(1)/Radionica File/snapshot_data/project.json";
     //string json_file_path = "C:/Users/amrad/OneDrive/Documents/LEGO Education SPIKE/project.json";
     
@@ -293,10 +293,11 @@ int main(int argc, char* argv[]) {
 
     
 
-    //cout << result.score << endl;
+    cout << result.score << endl;
     vector<string> checboxes = getCheckboxes(taskId);
     for (size_t i = 0; i < checboxes.size(); i++) {
-        cout << checboxes[i] << ": " << (result.criteria_met[i] ? "true" : "false") << endl;
+        //cout << checboxes[i] << ": " << (result.criteria_met[i] ? "true" : "false") << endl;
+        cout << (result.criteria_met[i] ? "true" : "false") << endl;
     }
 
     return 0;
